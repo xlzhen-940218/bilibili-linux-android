@@ -324,6 +324,7 @@ open class BiliWebActivity : AppCompatActivity() {
                 if (injectRenderBridge) {
                     view.evaluateJavascript(bridgeScript, null)
                 }
+                onPageLoaded(url)
             }
 
             override fun shouldInterceptRequest(
@@ -1024,8 +1025,25 @@ open class BiliWebActivity : AppCompatActivity() {
         webView.loadUrl(url)
     }
 
-    /** 子类（直播间）需要在 WebView 里取页面信息。 */
+    /** 播放页/直播间需要在 WebView 里取页面信息。 */
     protected fun currentWebView(): WebView = webView
+
+    /** 是否处于 HTML5 视频全屏（onShowCustomView）状态。 */
+    protected fun isInNativeFullscreen(): Boolean = customView != null
+
+    /** 在 WebView 之上叠加一个不参与触摸分发的浮层（手势提示等）。 */
+    protected fun addOverlay(view: View) {
+        root.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    /** 页面加载完成（含窗口内跳转）时回调，子类可注入自己的脚本。 */
+    protected open fun onPageLoaded(url: String) {}
 
     protected fun evaluateJavascript(script: String, callback: ((String?) -> Unit)? = null) {
         runOnUiThread {
@@ -1198,6 +1216,22 @@ open class BiliWebActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openPlayer(url: String) {
             runOnUiThread { this@BiliWebActivity.openPlayer(url) }
+        }
+
+        /** 播放页读取本地保存的播放进度（秒），没有记录返回 0。 */
+        @JavascriptInterface
+        fun getPlaybackProgress(key: String?): String {
+            if (key.isNullOrBlank()) return "0"
+            return PlaybackProgressStore.get(this@BiliWebActivity, key).toString()
+        }
+
+        /** 播放页上报当前播放进度，key 由页面按视频标识生成。 */
+        @JavascriptInterface
+        fun savePlaybackProgress(key: String?, position: String?, duration: String?) {
+            if (key.isNullOrBlank()) return
+            val pos = position?.toFloatOrNull() ?: return
+            val dur = duration?.toFloatOrNull() ?: 0f
+            PlaybackProgressStore.save(this@BiliWebActivity, key, pos, dur)
         }
 
         /** render 的 window/openLiveRoomWindow：打开独立直播间窗口。 */
