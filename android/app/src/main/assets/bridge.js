@@ -125,6 +125,152 @@
         }
     })();
 
+    // 竖屏（平板/手机）改造：
+    // 左侧菜单移到底部导航栏，头像/投稿/消息/主题/设置收进「更多」悬浮菜单；
+    // 顶部搜索框收成圆形搜索按钮（点击展开输入），隐藏桌面窗口按钮。
+    (function portraitShell() {
+        var style = document.createElement('style');
+        style.id = 'bili-tablet-portrait-style';
+        style.textContent = [
+            '@media (orientation: portrait) {',
+            // 左侧栏 → 底部导航
+            '.app_layout--sidebar { position: fixed !important; left: 0; right: 0; bottom: 0;' +
+                'width: 100% !important; height: 58px !important; padding: 0 20vw 0 0 !important;' +
+                'background: var(--bg2, #101011) !important; border-top: 1px solid rgba(128,128,128,.2);' +
+                'z-index: 900; box-sizing: border-box; }',
+            '.app_sidebar { flex-direction: row !important; align-items: stretch !important;' +
+                'height: 100% !important; padding: 0 !important; }',
+            '.app_sidebar--pages { flex: 1 1 0 !important; min-width: 0; height: 100% !important; }',
+            '.app_sidebar--pages-back { display: none !important; }',
+            '.app_sidebar--pages-wrap { display: flex !important; flex-direction: row !important;' +
+                'height: 100% !important; margin: 0 !important; padding: 0 !important; }',
+            '.app_sidebar--pages-wrap > li { flex: 1 1 0 !important; width: auto !important;' +
+                'height: 100% !important; margin: 0 !important; }',
+            '.app_sidebar--pages-wrap > li > a { display: flex !important; flex-direction: column !important;' +
+                'align-items: center !important; justify-content: center !important; gap: 2px;' +
+                'height: 100% !important; width: 100% !important; }',
+            '.app_sidebar--pages-wrap svg { width: 22px !important; height: 22px !important; }',
+            '.app_layout--content { width: 100% !important; padding-bottom: 58px !important; box-sizing: border-box; }',
+            // 「更多」按钮（右上角 20% 宽度，和 4 个导航项并排）
+            '#tbl-more-btn { position: fixed; right: 0; bottom: 0; width: 20vw; height: 58px;' +
+                'display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;' +
+                'color: var(--text2, #A2A7AE); font-size: 11px; z-index: 901; cursor: pointer; }',
+            '#tbl-more-btn svg { display: block; }',
+            'html.tbl-more-open #tbl-more-btn { color: var(--brand_blue, #0087BD); }',
+            // 「更多」悬浮菜单：复用侧栏原有的设置列表
+            '.app_sidebar--settings { display: none !important; }',
+            'html.tbl-more-open .app_sidebar--settings { display: flex !important; flex-direction: column !important;' +
+                'position: fixed !important; left: auto !important; top: auto !important; right: 8px !important;' +
+                'bottom: 66px !important; width: 150px !important; height: auto !important;' +
+                'margin: 0 !important; padding: 6px !important; background: var(--bg1, #17181A) !important;' +
+                'border-radius: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.45); z-index: 1001; box-sizing: border-box; }',
+            'html.tbl-more-open .app_sidebar--settings > li { display: flex !important; flex-direction: row !important;' +
+                'align-items: center !important; gap: 10px; width: 100% !important; height: 42px !important;' +
+                'padding: 0 12px !important; margin: 0 !important; border-radius: 9px; box-sizing: border-box; }',
+            'html.tbl-more-open .app_sidebar--settings > li::after { content: attr(title); font-size: 13px;' +
+                'color: var(--text1, #E7E9EB); }',
+            'html.tbl-more-open .app_sidebar--settings > li svg { width: 20px !important; height: 20px !important; }',
+            // 顶栏：隐藏 logo 和窗口按钮，搜索框收成圆形按钮
+            '.app_header--left { display: none !important; }',
+            '.app_header--right-divider, .app_header--right-btns { display: none !important; }',
+            '.app_header--wrapper { padding: 0 8px !important; }',
+            '.header_search { position: fixed !important; left: 10px !important; top: 19px !important;' +
+                'width: 36px !important; height: 36px !important; z-index: 993; }',
+            '.header_search--bg { display: none !important; }',
+            '.header_search--input { position: absolute !important; left: 0 !important; top: 0 !important;' +
+                'width: 36px !important; height: 36px !important;' +
+                'background: var(--graph_bg_thick, #2F3134) !important; border-radius: 18px !important;' +
+                'transition: width .18s ease; }',
+            '.header_search--ipt { padding: 0 !important; height: 36px !important; width: 100% !important; }',
+            '.header_search--input input { display: block !important; width: 0 !important; opacity: 0 !important;' +
+                'padding: 0 !important; border: none !important; background: transparent !important;' +
+                'height: 36px !important; line-height: 36px !important; font-size: 14px !important;' +
+                'color: var(--text1, #E7E9EB) !important; }',
+            '.header_search--input:focus-within { width: calc(100vw - 20px) !important; }',
+            '.header_search--input:focus-within input { width: calc(100% - 44px) !important; opacity: 1 !important;' +
+                'padding: 0 0 0 36px !important; }',
+            '.search-icon { position: absolute !important; left: 0 !important; top: 0 !important; right: auto !important;' +
+                'width: 100% !important; height: 36px !important; display: flex !important;' +
+                'align-items: center !important; justify-content: center !important;' +
+                // 原图标带 p_center_y 的 translateY(-50%)，会和定位叠加导致偏上
+                'transform: none !important; margin: 0 !important; }',
+            '.header_search--input:focus-within .search-icon { width: 36px !important; }',
+            // 顶部频道标签让出搜索按钮的位置，超宽时可横向滚动
+            '.header_slot { left: 54px !important; right: 10px !important;' +
+                'width: calc(100vw - 64px) !important;' +
+                'overflow-x: auto !important; overflow-y: hidden !important; }',
+            '.header_slot::-webkit-scrollbar { display: none; }',
+            '}'
+        ].join('\n');
+
+        function applyStyle() {
+            (document.head || document.documentElement).appendChild(style);
+        }
+
+        /** 有应用壳（首页/精选/动态/我的）时才显示「更多」按钮。 */
+        function ensureButton() {
+            var shell = document.querySelector('.app_layout--sidebar');
+            var btn = document.getElementById('tbl-more-btn');
+            if (shell && !btn && document.body) {
+                btn = document.createElement('div');
+                btn.id = 'tbl-more-btn';
+                btn.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">' +
+                    '<circle cx="5" cy="12" r="2"></circle>' +
+                    '<circle cx="12" cy="12" r="2"></circle>' +
+                    '<circle cx="19" cy="12" r="2"></circle></svg><span>更多</span>';
+                btn.addEventListener('click', function (ev) {
+                    ev.stopPropagation();
+                    document.documentElement.classList.toggle('tbl-more-open');
+                });
+                document.body.appendChild(btn);
+            } else if (!shell && btn && btn.parentNode) {
+                btn.parentNode.removeChild(btn);
+            }
+        }
+
+        function closeMenu() {
+            document.documentElement.classList.remove('tbl-more-open');
+        }
+
+        function mount() {
+            applyStyle();
+            ensureButton();
+            window.addEventListener('resize', function () {
+                closeMenu();
+                ensureButton();
+            });
+            window.addEventListener('orientationchange', closeMenu);
+            window.addEventListener('hashchange', closeMenu);
+            // 点菜单项收起；点菜单和按钮以外的地方也收起。
+            document.addEventListener('click', function (ev) {
+                var node = ev.target;
+                if (!node || !node.closest) {
+                    return;
+                }
+                if (node.closest('#tbl-more-btn')) {
+                    return;
+                }
+                if (node.closest('.settings-item') || !node.closest('.app_sidebar--settings')) {
+                    closeMenu();
+                }
+            }, true);
+            // 应用壳是 Vue 异步挂载的，启动阶段轮询几次补齐按钮。
+            var tries = 0;
+            (function waitShell() {
+                ensureButton();
+                if (!document.getElementById('tbl-more-btn') && tries++ < 30) {
+                    setTimeout(waitShell, 500);
+                }
+            })();
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', mount);
+        } else {
+            mount();
+        }
+    })();
+
     // render 的 WBI 签名依赖 UNIFY_HTTP_WBI_CONFIG。
     // 原生登录页不会走官方 auth/setCookies，所以这里从 localStorage 的 wbi_img_urls
     // 还原 keys。
