@@ -27,6 +27,31 @@
   <img src="./res/screenshots/android/pip.webp" width="49%" alt="画中画：首页浏览时小窗继续播放" />
 </p>
 
+### 竖屏 / 手机
+
+<p align="center">
+  <img src="./res/screenshots/android/portrait/home-recommends.webp" width="24%" alt="竖屏首页推荐：底部导航、双列卡片" />
+  <img src="./res/screenshots/android/portrait/home-live.webp" width="24%" alt="竖屏直播页" />
+  <img src="./res/screenshots/android/portrait/home-hots.webp" width="24%" alt="竖屏热门页" />
+  <img src="./res/screenshots/android/portrait/home-bangumi.webp" width="24%" alt="竖屏追番页：三列卡片" />
+</p>
+<p align="center">
+  <img src="./res/screenshots/android/portrait/home-pgc.webp" width="24%" alt="竖屏影视页：三列卡片" />
+  <img src="./res/screenshots/android/portrait/selected.webp" width="24%" alt="竖屏精选页：上下滑动切换视频" />
+  <img src="./res/screenshots/android/portrait/dynamic.webp" width="24%" alt="竖屏动态页：关注者直播横向条" />
+  <img src="./res/screenshots/android/portrait/mine-history.webp" width="24%" alt="竖屏我的：历史记录双列" />
+</p>
+<p align="center">
+  <img src="./res/screenshots/android/portrait/mine-favorite.webp" width="24%" alt="竖屏我的-收藏" />
+  <img src="./res/screenshots/android/portrait/mine-download.webp" width="24%" alt="竖屏我的-离线缓存" />
+  <img src="./res/screenshots/android/portrait/space.webp" width="24%" alt="竖屏个人空间" />
+  <img src="./res/screenshots/android/portrait/settings.webp" width="24%" alt="竖屏设置页" />
+</p>
+<p align="center">
+  <img src="./res/screenshots/android/portrait/inbox.webp" width="24%" alt="竖屏收件箱：全屏消息面板" />
+  <img src="./res/screenshots/android/portrait/more.webp" width="24%" alt="竖屏更多菜单：空间 / 投稿 / 消息 / 主题 / 设置" />
+</p>
+
 ## 为什么做这个
 
 Android 平板上的哔哩哔哩 HD 版，本质是手机 UI 放大：
@@ -87,7 +112,7 @@ PC 客户端是另一套信息架构：左侧竖排导航、顶部频道栏、�
 
 ### 大屏与平板
 
-- 横屏为主，竖屏可用（竖屏是紧凑布局，推荐横屏）；
+- 横屏与竖屏都做了适配：竖屏下左侧导航变为底部导航栏，头像 / 投稿 / 消息 / 主题 / 设置收进「更多」菜单；
 - 首页推荐 / 直播卡片按内容区实际宽度自适应列数（2~6 列）：
   横屏四列，竖屏或窄窗口下自动减列，不会把卡片挤成一条；
 - 11 寸及以上平板体验最佳；
@@ -198,8 +223,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
   且文件名变化后 `bridge.js` 里的 `APP_VERSION` 也要同步为新客户端版本；
 - 系统 PiP 小窗里页面按钮不可点击（Android 限制），只能使用系统提供的关闭/全屏；
 - 播放进度只存在本机，不随 B 站账号同步（换设备或重装后不保留）；
-- 开机自启、托盘行为等桌面能力在 Android 上尚未支持；
-- 竖屏时顶栏频道与搜索框会显得拥挤，推荐横屏使用。
+- 开机自启、托盘行为等桌面能力在 Android 上尚未支持。
 
 ## 更新记录
 

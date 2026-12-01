@@ -345,10 +345,6 @@
             '.message-panel-container .message-panel {' +
                 'width: 100% !important; height: 100% !important; border-top: none !important; }',
             '.message-panel-gallery { left: 0 !important; top: 75px !important; }',
-            '.message-panel-supplements {' +
-                'left: 0 !important; top: 75px !important; right: 0 !important; bottom: 0 !important;' +
-                'z-index: 990 !important; }',
-            '.message-panel-supplements:not(:has(> *)) { pointer-events: none !important; }',
             '.message-home {' +
                 'display: flex !important; flex-direction: column !important;' +
                 'padding-top: 10px !important; height: 100% !important; box-sizing: border-box; }',
@@ -363,6 +359,9 @@
             '.dynamic_details_viewer {' +
                 'left: 0 !important; top: 0 !important;' +
                 'width: 100vw !important; height: 100vh !important; }',
+            // 离开精选页后页面只是加了 deactive 类但并未隐藏，播放器会盖在其他页面上。
+            // 精选页自身也常驻 deactive 类，所以只能在非精选路由时隐藏。
+            'html:not(.tbl-route-selected) .app_selected--deactive { display: none !important; }',
             '}'
         ].join('\n');
 
@@ -406,6 +405,7 @@
             );
             root.classList.toggle('tbl-route-dynamic', hash.indexOf('/page/dynamic') >= 0);
             root.classList.toggle('tbl-route-mine', hash.indexOf('/page/mine') >= 0);
+            root.classList.toggle('tbl-route-selected', hash.indexOf('/page/selected') >= 0);
             root.classList.toggle('tbl-route-space', hash.indexOf('/page/space') >= 0);
             root.classList.toggle('tbl-route-settings', hash.indexOf('/page/settings') >= 0);
         }
