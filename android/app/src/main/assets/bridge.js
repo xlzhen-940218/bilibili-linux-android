@@ -200,6 +200,16 @@
                 'width: calc(100vw - 64px) !important;' +
                 'overflow-x: auto !important; overflow-y: hidden !important; }',
             '.header_slot::-webkit-scrollbar { display: none; }',
+            // 热门页：桌面端左右各留 40px，竖屏收窄成 12px，卡片改成两列
+            'html.tbl-route-hots .i_wrapper { padding: 0 12px !important; }',
+            'html.tbl-route-hots .home_hots--tabs { left: 12px !important; right: 12px !important; }',
+            // 列宽由 flex-basis 和 max-width 同时限定，两个都要覆盖
+            'html.tbl-route-hots .home_hots_all--video { flex: 0 0 50% !important; max-width: 50% !important; }',
+            // 追番 / 影视页：海报卡从一屏 6 个改成 3 个
+            'html.tbl-route-pgc .i_wrapper { padding: 0 12px !important; }',
+            'html.tbl-route-pgc .row.gutter_md > .col_2,' +
+                'html.tbl-route-pgc .row.gutter_md > .col_3 {' +
+                'flex: 0 0 33.3333% !important; max-width: 33.3333% !important; }',
             '}'
         ].join('\n');
 
@@ -232,15 +242,39 @@
             document.documentElement.classList.remove('tbl-more-open');
         }
 
+        /** 热门 / 追番 / 影视页面的竖屏样式按路由挂到 html 上，避免影响其他页面。 */
+        function syncRoute() {
+            var hash = location.hash || '';
+            var root = document.documentElement;
+            root.classList.toggle('tbl-route-hots', hash.indexOf('/page/home/hots') >= 0);
+            root.classList.toggle(
+                'tbl-route-pgc',
+                hash.indexOf('/page/home/bangumi') >= 0 || hash.indexOf('/page/home/pgc') >= 0
+            );
+        }
+
         function mount() {
             applyStyle();
+            syncRoute();
             ensureButton();
+            // 页面路由用的是 history.pushState，不会触发 hashchange，这里用轮询兜底。
+            var lastHash = location.hash;
+            function onRouteChange() {
+                if (location.hash === lastHash) {
+                    return;
+                }
+                lastHash = location.hash;
+                syncRoute();
+                closeMenu();
+            }
+            window.addEventListener('hashchange', onRouteChange);
+            window.addEventListener('popstate', onRouteChange);
+            setInterval(onRouteChange, 300);
             window.addEventListener('resize', function () {
                 closeMenu();
                 ensureButton();
             });
             window.addEventListener('orientationchange', closeMenu);
-            window.addEventListener('hashchange', closeMenu);
             // 点菜单项收起；点菜单和按钮以外的地方也收起。
             document.addEventListener('click', function (ev) {
                 var node = ev.target;
@@ -269,6 +303,118 @@
         } else {
             mount();
         }
+    })();
+
+    // 精选页：上下滑动切换视频。
+    // 页面右侧有「上一条 / 下一条」按钮，滑动后触发对应的按钮点击。
+    //
+    // 播放器自身带有一套「垂直拖动调音量」的手势（bpx 的 pan 手势），
+    // 一旦和这里的切换手势同时响应就会互相打架：一次滑动既切视频又改音量。
+    // 所以竖向滑动被识别后，直接在手势捕获阶段截断事件，播放器收不到该手势。
+    (function selectedSwipe() {
+        var startX = 0;
+        var startY = 0;
+        var tracking = false;
+        var claimed = false;
+        var cooldown = 0;
+
+        function isSelectedPage() {
+            return (location.hash || '').indexOf('/page/selected') >= 0;
+        }
+
+        function switchVideo(next) {
+            var btns = document.querySelectorAll('.app_selected--btns button');
+            if (btns.length < 2) {
+                return;
+            }
+            var btn = next ? btns[1] : btns[0];
+            // 等触摸事件处理完再点，避免和页面自身的手势状态打架。
+            setTimeout(function () {
+                btn.click();
+            }, 50);
+        }
+
+        function onStart(ev) {
+            tracking = false;
+            claimed = false;
+            if (!isSelectedPage() || ev.touches.length !== 1) {
+                return;
+            }
+            var target = ev.target;
+            if (!target || !target.closest) {
+                return;
+            }
+            // 输入框、弹幕输入等交互区域不参与切换。
+            if (target.closest('input, textarea, [contenteditable]')) {
+                return;
+            }
+            // 控制栏（进度条、音量等）上的拖动交给播放器自己处理。
+            if (target.closest('.app_selected--btns, .bpx-player-control-wrap')) {
+                return;
+            }
+            // 只在画面区域内响应上下滑，避免在评论/详情区滑动时误切视频。
+            if (!target.closest('.app_selected--item')) {
+                return;
+            }
+            tracking = true;
+            startX = ev.touches[0].clientX;
+            startY = ev.touches[0].clientY;
+        }
+
+        function onMove(ev) {
+            if (!tracking) {
+                return;
+            }
+            var touch = ev.touches && ev.touches[0];
+            if (!touch) {
+                return;
+            }
+            if (!claimed) {
+                var dx = touch.clientX - startX;
+                var dy = touch.clientY - startY;
+                // 判定为竖向手势后立刻独占，阻止播放器的调音量手势开始。
+                claimed = Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx);
+            }
+            if (claimed) {
+                // 独占后整段手势都不再冒泡给播放器。
+                ev.stopPropagation();
+            }
+        }
+
+        function onEnd(ev) {
+            if (!tracking) {
+                return;
+            }
+            tracking = false;
+            if (claimed) {
+                // 同样截断 touchend，避免播放器把它当作 pan/singletap 处理。
+                ev.stopPropagation();
+            }
+            var touch = ev.changedTouches && ev.changedTouches[0];
+            if (!touch) {
+                return;
+            }
+            var dx = touch.clientX - startX;
+            var dy = touch.clientY - startY;
+            // 竖向滑动超过 60px，且明显以竖向为主才切换，避免误触。
+            if (Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.2) {
+                return;
+            }
+            var now = Date.now();
+            if (now < cooldown) {
+                return;
+            }
+            cooldown = now + 300;
+            switchVideo(dy < 0); // 上滑 → 下一条，下滑 → 上一条
+        }
+
+        document.addEventListener('touchstart', onStart, {passive: true, capture: true});
+        document.addEventListener('touchmove', onMove, {passive: true, capture: true});
+        document.addEventListener('touchend', onEnd, {passive: true, capture: true});
+        document.addEventListener('touchcancel', function () {
+            tracking = false;
+            claimed = false;
+        }, true);
     })();
 
     // render 的 WBI 签名依赖 UNIFY_HTTP_WBI_CONFIG。
