@@ -22,6 +22,13 @@ import java.util.TimeZone
 object LoginSessionManager {
     private const val TAG = "BiliLogin"
 
+    /** 登录态判定结果。UNKNOWN 表示网络/风控等原因无法判定，不能据此退出登录。 */
+    enum class LoginStatus {
+        LOGGED_IN,
+        NOT_LOGGED_IN,
+        UNKNOWN
+    }
+
     private val COOKIE_HOSTS = listOf(
         "https://www.bilibili.com",
         "https://api.bilibili.com",
@@ -97,23 +104,54 @@ object LoginSessionManager {
     }
 
     /** 判定登录态（对齐官方 judgeUserLoginStatus）。 */
-    fun judgeLoginStatus(context: Context): Boolean {
+    fun judgeLoginStatus(context: Context): LoginStatus {
         val header = cookieHeader()
-        if (header.isEmpty()) return false
+        if (header.isEmpty()) return LoginStatus.NOT_LOGGED_IN
         return try {
             val nav = BiliPassportApi.fetchNav(header)
+            if (!nav.payloadOk) {
+                // 风控页/异常响应不能当作“未登录”，否则会把正常用户踢下线。
+                Log.w(TAG, "judgeLoginStatus: nav 响应无法解析，跳过本轮判定")
+                return LoginStatus.UNKNOWN
+            }
             if (nav.isLogin) {
                 if (nav.mid > 0) AuthCookieStore.setMid(context, nav.mid)
                 captureCookies(context)
-                true
+                LoginStatus.LOGGED_IN
             } else {
-                Log.i(TAG, "judgeLoginStatus: 未登录")
-                false
+                Log.i(TAG, "judgeLoginStatus: 登录态已失效")
+                LoginStatus.NOT_LOGGED_IN
             }
         } catch (e: Exception) {
-            Log.w(TAG, "judgeLoginStatus 失败", e)
-            false
+            Log.w(TAG, "judgeLoginStatus 请求失败", e)
+            LoginStatus.UNKNOWN
         }
+    }
+
+    /** 本地是否还残留登录 cookie（用于区分“从未登录”和“登录态异常”）。 */
+    fun hasLoginCookie(): Boolean {
+        val header = cookieHeader()
+        if (header.isEmpty()) return false
+        return Regex("(?:^|;\\s*)SESSDATA=([^;]*)").find(header)
+            ?.groupValues?.getOrNull(1)?.isNotBlank() == true
+    }
+
+    /**
+     * 退出登录：清除 WebView 里的登录 cookie 和本地持久化。
+     * 登录态被服务端判定失效时调用，避免页面停留在“看似已登录但接口全失效”的中间状态。
+     */
+    fun logout(context: Context) {
+        val manager = CookieManager.getInstance()
+        val expired = "Thu, 01 Jan 1970 00:00:00 GMT"
+        AuthCookieStore.LOGIN_COOKIE_NAMES.forEach { name ->
+            val value = "$name=; path=/; domain=.bilibili.com; expires=$expired"
+            COOKIE_HOSTS.forEach { host ->
+                manager.setCookie(host, value)
+            }
+        }
+        manager.flush()
+        AuthCookieStore.clear(context)
+        Log.i(TAG, "已清除本地登录态")
     }
 
     /** 需要时续期（对齐官方 checkIsRefreshToken + refreshCookeAndToken）。 */

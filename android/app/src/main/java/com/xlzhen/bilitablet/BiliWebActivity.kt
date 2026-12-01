@@ -67,6 +67,9 @@ open class BiliWebActivity : AppCompatActivity() {
         /** 登录态判定 + 票据续期的检查间隔。官方客户端在窗口就绪时检查一次，这里做周期检查。 */
         private const val LOGIN_CHECK_INTERVAL_MS = 30 * 60 * 1000L
 
+        /** 从后台回到前台时，距上次检查超过这个时间才补查，避免频繁请求。 */
+        private const val LOGIN_CHECK_MIN_INTERVAL_MS = 5 * 60 * 1000L
+
         private val activeActivities = mutableListOf<BiliWebActivity>()
 
         fun registerActivity(activity: BiliWebActivity) {
@@ -252,15 +255,34 @@ open class BiliWebActivity : AppCompatActivity() {
         handler.post(loginCheckTask)
     }
 
+    /** 上次登录态判定的时间（毫秒）。 */
+    private var lastLoginCheckAt = 0L
+
     private val loginCheckTask = object : Runnable {
         override fun run() {
+            lastLoginCheckAt = System.currentTimeMillis()
             Thread {
-                try {
-                    if (LoginSessionManager.judgeLoginStatus(this@BiliWebActivity)) {
+                when (LoginSessionManager.judgeLoginStatus(this@BiliWebActivity)) {
+                    LoginSessionManager.LoginStatus.LOGGED_IN -> {
                         LoginSessionManager.refreshIfNeeded(this@BiliWebActivity)
                     }
-                } catch (_: Exception) {
-                    /* 网络异常时忽略，等下一轮 */
+
+                    LoginSessionManager.LoginStatus.NOT_LOGGED_IN -> {
+                        // 本地还残留登录 cookie，说明是“登录态异常”而不是从未登录：
+                        // 清掉过期票据并刷新页面，让 render 回到未登录状态。
+                        if (LoginSessionManager.hasLoginCookie()) {
+                            runOnUiThread {
+                                LoginSessionManager.logout(this@BiliWebActivity)
+                                if (!isFinishing && !isDestroyed) {
+                                    webView.reload()
+                                }
+                            }
+                        }
+                    }
+
+                    LoginSessionManager.LoginStatus.UNKNOWN -> {
+                        /* 网络或风控异常，保持现状，等下一轮 */
+                    }
                 }
             }.start()
             handler.postDelayed(this, LOGIN_CHECK_INTERVAL_MS)
@@ -857,6 +879,10 @@ open class BiliWebActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         pipSuppressed = false
+        // 从后台回来补一次登录态检查，避免票据过期后页面长时间停在旧状态。
+        if (System.currentTimeMillis() - lastLoginCheckAt > LOGIN_CHECK_MIN_INTERVAL_MS) {
+            scheduleLoginCheck()
+        }
     }
 
     internal fun suppressPipOnLeave() {

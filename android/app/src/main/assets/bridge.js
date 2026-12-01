@@ -99,6 +99,10 @@
             }
         }
 
+        // 路由切换后由 syncRoute 调用；不再用 MutationObserver 监听整棵 DOM，
+        // 否则页面每次批量更新都会在回调里读 clientWidth，触发同步重排。
+        window.__biliTabletUpdateCols = update;
+
         function mount() {
             (document.head || document.documentElement).appendChild(style);
             update();
@@ -109,12 +113,6 @@
                 } catch (e) {
                     /* ignore */
                 }
-            }
-            if (window.MutationObserver) {
-                new MutationObserver(update).observe(document.documentElement, {
-                    childList: true,
-                    subtree: true
-                });
             }
         }
 
@@ -210,6 +208,161 @@
             'html.tbl-route-pgc .row.gutter_md > .col_2,' +
                 'html.tbl-route-pgc .row.gutter_md > .col_3 {' +
                 'flex: 0 0 33.3333% !important; max-width: 33.3333% !important; }',
+            // 动态页：左侧 260px 的 UP 主列表改成顶部横向滑动条，动态卡占满屏宽
+            'html.tbl-route-dynamic .i_wrapper { padding: 0 12px !important; }',
+            'html.tbl-route-dynamic .app_dynamic--content { flex-direction: column !important; }',
+            'html.tbl-route-dynamic .app_dynamic--content-aside {' +
+                'width: 100% !important; height: 60px !important; max-height: 60px !important;' +
+                'min-height: 60px !important; flex: 0 0 60px !important;' +
+                'border-right: none !important; overflow: hidden !important;' +
+                'border-bottom: 1px solid var(--line_light) !important; }',
+            'html.tbl-route-dynamic .app_dynamic--content-aside .up_list {' +
+                'display: flex !important; flex-direction: row !important; align-items: center;' +
+                'height: 60px !important; padding: 6px 8px !important; box-sizing: border-box;' +
+                'overflow-x: auto !important; overflow-y: hidden !important; }',
+            'html.tbl-route-dynamic .up_list--item {' +
+                'width: auto !important; height: 48px !important; flex: 0 0 auto !important;' +
+                'padding: 0 10px !important; box-sizing: border-box; }',
+            'html.tbl-route-dynamic .up_list--item--title {' +
+                'max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+            'html.tbl-route-dynamic .up_list::-webkit-scrollbar { display: none; }',
+            'html.tbl-route-dynamic .app_dynamic--content--main {' +
+                'width: 100% !important; height: auto !important;' +
+                'flex: 1 1 0 !important; min-height: 0; }',
+            'html.tbl-route-dynamic .feed_fragment--wrapper {' +
+                'display: flex !important; flex-direction: column !important;' +
+                'align-items: stretch !important; max-width: none !important;' +
+                'padding: 8px 12px !important; box-sizing: border-box; }',
+            'html.tbl-route-dynamic .feed_fragment--inner {' +
+                'width: 100% !important; min-height: 0 !important; align-items: stretch !important; }',
+            'html.tbl-route-dynamic .feed_fragment--anchor { display: none !important; }',
+            'html.tbl-route-dynamic .dynamic_card,' +
+                'html.tbl-route-dynamic .dynamic_feed_fragment--login {' +
+                'width: 100% !important; max-width: 100% !important; }',
+            // 关注者直播：桌面端是右侧 sticky 栏，放在动态流后面会被整条流顶到最底部。
+            // 竖屏改成动态流顶部的一条横向头像列表。
+            'html.tbl-route-dynamic .dynamic_live {' +
+                'order: -1; position: static !important; width: 100% !important;' +
+                'min-width: 0 !important; padding: 0 0 6px !important; }',
+            'html.tbl-route-dynamic .dynamic_live--inner {' +
+                'width: 100% !important; height: auto !important;' +
+                'display: flex !important; flex-direction: column; }',
+            'html.tbl-route-dynamic .dynamic_live--item {' +
+                'width: auto !important; padding: 2px 0 6px !important;' +
+                'display: flex; align-items: center; }',
+            'html.tbl-route-dynamic .dynamic_live--ups {' +
+                'display: flex !important; flex-direction: row !important;' +
+                'overflow-x: auto !important; overflow-y: hidden !important;' +
+                'height: auto !important; padding: 2px 0 4px !important; }',
+            'html.tbl-route-dynamic .dynamic_live--ups .dynamic_live--item {' +
+                'flex: 0 0 auto !important; width: 74px !important; padding: 0 !important; }',
+            'html.tbl-route-dynamic .dynamic_live_item { width: 100% !important; }',
+            'html.tbl-route-dynamic .dynamic_live--ups::-webkit-scrollbar { display: none; }',
+            // 动态-视频 tab：卡片从 4 列改成 2 列
+            'html.tbl-route-dynamic .row.gutter_md > .home_hots_all--video {' +
+                'flex: 0 0 50% !important; max-width: 50% !important; }',
+            // 我的页：资料卡纵向排列，会员横幅改成通栏，收藏/历史/稍后再看的网格改两列
+            'html.tbl-route-mine .i_wrapper { padding: 0 12px !important; }',
+            'html.tbl-route-mine .mine { height: auto !important; flex-direction: column !important; }',
+            'html.tbl-route-mine .mine-left {' +
+                'padding: 16px 16px 72px !important; position: relative; }',
+            // 竖屏下 .mine-content 在 flex 行里会被挤成 0 宽，显式给宽度，保证昵称/等级能显示
+            'html.tbl-route-mine .mine-left .mine-content {' +
+                'width: calc(100% - 80px) !important; flex: 0 0 auto !important; }',
+            // 动态/关注/粉丝在资料卡底部单独占一行，避免 330px 的固定宽度被裁掉
+            'html.tbl-route-mine .mine-data {' +
+                'position: absolute !important; left: 16px !important; right: 16px !important;' +
+                'bottom: 12px !important; width: auto !important;' +
+                'justify-content: space-between; }',
+            'html.tbl-route-mine .mine-data .space { margin-left: auto !important; }',
+            'html.tbl-route-mine .mine-right {' +
+                'width: 100% !important; flex-basis: auto !important; height: 64px !important;' +
+                'margin-top: 8px; }',
+            'html.tbl-route-mine .mine-right .big { display: none !important; }',
+            'html.tbl-route-mine .mine-right .r1 { margin-top: 12px !important; }',
+            'html.tbl-route-mine .mine-nav { margin-top: 8px !important; }',
+            'html.tbl-route-mine .mine-nav-wp { overflow-x: auto !important; }',
+            'html.tbl-route-mine .mine-nav-tabs { margin-right: 0 !important; }',
+            'html.tbl-route-mine .row.gutter_md > .col_2,' +
+                'html.tbl-route-mine .row.gutter_md > .col_3 {' +
+                'flex: 0 0 50% !important; max-width: 50% !important; }',
+            'html.tbl-route-mine .container.i_wrapper { padding: 0 12px !important; }',
+            'html.tbl-route-mine .md-header { padding: 0 !important; }',
+            'html.tbl-route-mine .container .clear-history-option { right: 0 !important; }',
+            'html.tbl-route-mine .container .search-result-count { padding-left: 0 !important; }',
+            'html.tbl-route-mine .h-content .t-label {' +
+                'margin-left: -12px !important; margin-right: -12px !important;' +
+                'padding-left: 12px !important; padding-right: 12px !important; }',
+            // 我的收藏：左侧筛选项改成顶部横向滑动条，操作按钮单独一行
+            'html.tbl-route-mine .mine_favorite--header {' +
+                'flex-direction: column !important; height: auto !important;' +
+                'align-items: stretch !important; row-gap: 8px; }',
+            'html.tbl-route-mine .mine_favorite--header--left {' +
+                'width: 100% !important; flex-wrap: nowrap !important; overflow-x: auto; }',
+            'html.tbl-route-mine .mine_favorite--header--left > * { flex: 0 0 auto; }',
+            'html.tbl-route-mine .mine_favorite--header--right {' +
+                'width: 100% !important; justify-content: flex-start !important; }',
+            // 离线缓存：缓存/下载两个 tab 不再被右侧按钮挤成竖排文字
+            'html.tbl-route-mine .mine-download .md-header {' +
+                'height: auto !important; flex-wrap: wrap !important;' +
+                'padding: 0 12px !important; row-gap: 6px; }',
+            'html.tbl-route-mine .mine-download .dl-tabs { flex: 1 0 100% !important; }',
+            'html.tbl-route-mine .mine-download .dl-tabs .tab {' +
+                'flex: 0 0 auto !important; margin-right: 20px !important; white-space: nowrap; }',
+            'html.tbl-route-mine .mine-download .md-header .options {' +
+                'width: 100% !important; justify-content: flex-start !important; }',
+            'html.tbl-route-mine .mine-download .tab-content {' +
+                'padding-left: 12px !important; padding-right: 12px !important; }',
+            // 个人空间：资料区纵向排列，动态流卡片从 595px 改成满屏宽
+            'html.tbl-route-space .app_space--nav {' +
+                'flex-direction: column !important; align-items: stretch !important;' +
+                'padding: 0 16px 8px !important; }',
+            'html.tbl-route-space .space_author { width: 100% !important; margin-right: 0 !important; }',
+            'html.tbl-route-space .space_author > .flex_start { width: 100% !important; }',
+            'html.tbl-route-space .space_author .flex_1.min_w_0 {' +
+                'width: auto !important; flex: 1 1 auto !important; min-width: 0; }',
+            'html.tbl-route-space .n-statistics {' +
+                'width: 100% !important; margin-top: 4px; justify-content: flex-start; }',
+            'html.tbl-route-space .space_tabs.mx_40 {' +
+                'margin-left: 12px !important; margin-right: 12px !important; }',
+            'html.tbl-route-space .app_space--content-tabs {' +
+                'left: 0 !important; width: 100vw !important; }',
+            'html.tbl-route-space .feed_fragment--wrapper {' +
+                'display: block !important; max-width: none !important;' +
+                'padding: 8px 12px !important; box-sizing: border-box; }',
+            'html.tbl-route-space .feed_fragment--inner { width: 100% !important; }',
+            'html.tbl-route-space .dynamic_card {' +
+                'width: 100% !important; max-width: 100% !important; }',
+            // 设置页：去掉桌面右侧 300px 的目录留白，目录本身在竖屏下隐藏
+            'html.tbl-route-settings .i_wrapper { padding: 0 12px !important; }',
+            'html.tbl-route-settings .settings_content--padding { padding-right: 0 !important; }',
+            'html.tbl-route-settings .settings_catalog { display: none !important; }',
+            'html.tbl-route-settings .download-input { width: 100% !important; }',
+            // 收件箱弹窗：桌面是 452px 的悬浮面板，竖屏下铺满全屏
+            '.message-panel-container {' +
+                'left: 0 !important; top: 75px !important;' +
+                'width: 100vw !important; height: calc(100vh - 75px) !important; }',
+            '.message-panel-container .message-panel {' +
+                'width: 100% !important; height: 100% !important; border-top: none !important; }',
+            '.message-panel-gallery { left: 0 !important; top: 75px !important; }',
+            '.message-panel-supplements {' +
+                'left: 0 !important; top: 75px !important; right: 0 !important; bottom: 0 !important;' +
+                'z-index: 990 !important; }',
+            '.message-panel-supplements:not(:has(> *)) { pointer-events: none !important; }',
+            '.message-home {' +
+                'display: flex !important; flex-direction: column !important;' +
+                'padding-top: 10px !important; height: 100% !important; box-sizing: border-box; }',
+            '.message-home .header {' +
+                'flex: 0 0 auto; margin: 0 16px !important; width: auto !important; }',
+            '.message-home .nav-tabs {' +
+                'flex: 0 0 auto; margin: 8px 16px 0 !important; width: auto !important; }',
+            '.message-home .nav-tabs:after { margin-right: 16px; }',
+            '.message-home .content {' +
+                'flex: 1 1 auto !important; height: auto !important; min-height: 0; }',
+            // 动态详情浮层同样按全屏处理
+            '.dynamic_details_viewer {' +
+                'left: 0 !important; top: 0 !important;' +
+                'width: 100vw !important; height: 100vh !important; }',
             '}'
         ].join('\n');
 
@@ -242,7 +395,7 @@
             document.documentElement.classList.remove('tbl-more-open');
         }
 
-        /** 热门 / 追番 / 影视页面的竖屏样式按路由挂到 html 上，避免影响其他页面。 */
+        /** 各页面的竖屏样式按路由挂到 html 上，避免互相影响。 */
         function syncRoute() {
             var hash = location.hash || '';
             var root = document.documentElement;
@@ -251,6 +404,10 @@
                 'tbl-route-pgc',
                 hash.indexOf('/page/home/bangumi') >= 0 || hash.indexOf('/page/home/pgc') >= 0
             );
+            root.classList.toggle('tbl-route-dynamic', hash.indexOf('/page/dynamic') >= 0);
+            root.classList.toggle('tbl-route-mine', hash.indexOf('/page/mine') >= 0);
+            root.classList.toggle('tbl-route-space', hash.indexOf('/page/space') >= 0);
+            root.classList.toggle('tbl-route-settings', hash.indexOf('/page/settings') >= 0);
         }
 
         function mount() {
@@ -259,6 +416,98 @@
             ensureButton();
             // 页面路由用的是 history.pushState，不会触发 hashchange，这里用轮询兜底。
             var lastHash = location.hash;
+            function refreshColumns() {
+                if (typeof window.__biliTabletUpdateCols === 'function') {
+                    window.__biliTabletUpdateCols();
+                }
+            }
+
+            // 精选页的 bpx 播放器离开路由后不会销毁，dash.js 仍在后台跑定时器和网络活动，
+            // 实测会让首页/切标签的主线程占用高 10 倍以上。这里在离开时 disconnect，
+            // 回到精选页再 connect + play，播放进度由播放器自己保留。
+            var wasOnSelected = (location.hash || '').indexOf('/page/selected') >= 0;
+            var selectedSuspended = false;
+            function eachSelectedPlayer(fn) {
+                var players = window.selectedPlayers;
+                if (!players || typeof players !== 'object') {
+                    return;
+                }
+                Object.keys(players).forEach(function (key) {
+                    var player = players[key];
+                    if (player && typeof player === 'object') {
+                        fn(player, key);
+                    }
+                });
+            }
+            function suspendSelected() {
+                if ((location.hash || '').indexOf('/page/selected') >= 0) {
+                    return; // 已经回到精选页，放弃这次挂起
+                }
+                eachSelectedPlayer(function (player) {
+                    try {
+                        player.pause();
+                    } catch (e) {
+                        /* ignore */
+                    }
+                    try {
+                        player.disconnect();
+                    } catch (e) {
+                        /* ignore */
+                    }
+                });
+                selectedSuspended = true;
+            }
+            function resumeSelected() {
+                if (selectedSuspended === false ||
+                    (location.hash || '').indexOf('/page/selected') < 0) {
+                    return;
+                }
+                selectedSuspended = false;
+                eachSelectedPlayer(function (player) {
+                    try {
+                        player.connect();
+                    } catch (e) {
+                        /* ignore */
+                    }
+                });
+                var players = window.selectedPlayers;
+                var active = players && players.activePlayer;
+                if (active && typeof active.play === 'function') {
+                    try {
+                        var ret = active.play();
+                        if (ret && typeof ret.catch === 'function') {
+                            ret.catch(function () {
+                                /* ignore */
+                            });
+                        }
+                    } catch (e) {
+                        /* ignore */
+                    }
+                }
+            }
+            function syncSelectedPlayback() {
+                var onSelected = (location.hash || '').indexOf('/page/selected') >= 0;
+                if (onSelected === wasOnSelected) {
+                    return;
+                }
+                wasOnSelected = onSelected;
+                if (onSelected) {
+                    // 等页面把播放器恢复出来再连。
+                    setTimeout(function () {
+                        if (wasOnSelected) {
+                            resumeSelected();
+                        }
+                    }, 120);
+                } else {
+                    // 等路由切走、播放器状态稳定后再断开。
+                    setTimeout(function () {
+                        if (!wasOnSelected) {
+                            suspendSelected();
+                        }
+                    }, 250);
+                }
+            }
+
             function onRouteChange() {
                 if (location.hash === lastHash) {
                     return;
@@ -266,7 +515,21 @@
                 lastHash = location.hash;
                 syncRoute();
                 closeMenu();
+                // 新页面的卡片可能还没挂载完，补两次校准列数。
+                setTimeout(refreshColumns, 60);
+                setTimeout(refreshColumns, 400);
+                syncSelectedPlayback();
             }
+            // pushState 是同步切路由的，直接在这里挂类，
+            // 避免等 300ms 轮询才应用竖屏样式、导致新页面先按桌面布局渲染再二次重排。
+            ['pushState', 'replaceState'].forEach(function (name) {
+                var orig = history[name];
+                history[name] = function () {
+                    var ret = orig.apply(this, arguments);
+                    onRouteChange();
+                    return ret;
+                };
+            });
             window.addEventListener('hashchange', onRouteChange);
             window.addEventListener('popstate', onRouteChange);
             setInterval(onRouteChange, 300);

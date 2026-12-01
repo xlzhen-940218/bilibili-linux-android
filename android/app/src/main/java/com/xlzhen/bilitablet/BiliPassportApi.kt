@@ -32,7 +32,13 @@ object BiliPassportApi {
 
     data class RefreshResult(val refreshToken: String, val setCookies: List<AuthCookie>)
 
-    data class NavInfo(val isLogin: Boolean, val mid: Long, val uname: String)
+    /** `payloadOk` 为 false 表示响应不是可解析的 nav 数据（例如风控页），不能据此判定未登录。 */
+    data class NavInfo(
+        val isLogin: Boolean,
+        val mid: Long,
+        val uname: String,
+        val payloadOk: Boolean = true
+    )
 
     /** GET /x/passport-login/web/cookie/info?csrf=xxx —— 服务端是否要求续期。 */
     fun isRefreshNeeded(cookieHeader: String, csrf: String): Boolean {
@@ -74,7 +80,8 @@ object BiliPassportApi {
     /** GET /x/web-interface/nav —— 判定登录态并拿到 mid。 */
     fun fetchNav(cookieHeader: String): NavInfo {
         val res = request("$API/x/web-interface/nav", "GET", cookieHeader)
-        val data = dataOf(parse(res.body)) ?: return NavInfo(false, 0L, "")
+        val json = parse(res.body) ?: return NavInfo(false, 0L, "", false)
+        val data = json.optJSONObject("data") ?: return NavInfo(false, 0L, "", false)
         return NavInfo(
             isLogin = data.optBoolean("isLogin", false),
             mid = data.optLong("mid", 0L),

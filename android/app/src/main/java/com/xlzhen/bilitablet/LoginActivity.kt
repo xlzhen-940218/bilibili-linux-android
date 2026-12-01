@@ -109,17 +109,57 @@ class LoginActivity : AppCompatActivity() {
     private var finished = false
     private var refreshTokenCaptured = false
 
+    /** 打开登录页时的 SESSDATA。残留的旧 cookie 不能当作登录成功。 */
+    private var baselineSess = ""
+
+    /** 正在后台校验登录态，避免重复请求。 */
+    private var verifying = false
+
+    /** 已经校验过的 SESSDATA，值变化后才重新校验。 */
+    private var lastCheckedSess = ""
+    private var lastVerifyAt = 0L
+
     private val cookieCheck = object : Runnable {
         override fun run() {
             if (finished) return
-            val cookies = CookieManager.getInstance().getCookie("https://www.bilibili.com")
-                ?: CookieManager.getInstance().getCookie("https://passport.bilibili.com")
-            if (cookies?.contains("SESSDATA=") == true) {
-                finishLogin()
-                return
+            val sess = currentSess()
+            val now = System.currentTimeMillis()
+            // 只有 SESSDATA 发生变化（说明刚完成登录）才去校验；
+            // 登录页里残留的旧 SESSDATA 会让页面一进来就误判成功、瞬间退出。
+            if (!verifying && sess.isNotEmpty() && sess != baselineSess &&
+                sess != lastCheckedSess && now - lastVerifyAt > 2_000
+            ) {
+                verifying = true
+                lastCheckedSess = sess
+                lastVerifyAt = now
+                Thread {
+                    val status = try {
+                        LoginSessionManager.judgeLoginStatus(this@LoginActivity)
+                    } catch (e: Exception) {
+                        LoginSessionManager.LoginStatus.UNKNOWN
+                    }
+                    runOnUiThread {
+                        verifying = false
+                        if (status == LoginSessionManager.LoginStatus.LOGGED_IN) {
+                            finishLogin()
+                        } else if (status == LoginSessionManager.LoginStatus.UNKNOWN) {
+                            // 网络异常时允许下次重试。
+                            lastCheckedSess = ""
+                        }
+                    }
+                }.start()
             }
             handler.postDelayed(this, CHECK_INTERVAL_MS)
         }
+    }
+
+    private fun currentSess(): String {
+        val manager = CookieManager.getInstance()
+        val raw = manager.getCookie("https://www.bilibili.com")
+            ?: manager.getCookie("https://passport.bilibili.com")
+            ?: return ""
+        return Regex("(?:^|;\\s*)SESSDATA=([^;]*)").find(raw)
+            ?.groupValues?.getOrNull(1).orEmpty()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -156,6 +196,8 @@ class LoginActivity : AppCompatActivity() {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
         }
+        // 记录进入登录页时的登录态，用来区分“旧 cookie”和“登录成功后的新 cookie”。
+        baselineSess = currentSess()
 
         // 登录页拦截 refresh_token，需要原生接口接收。
         webView.addJavascriptInterface(LoginBridge(), "AndroidBridge")
@@ -207,8 +249,11 @@ class LoginActivity : AppCompatActivity() {
         // 登录态判定与票据续期走网络，放到后台线程，避免拖慢退出动画。
         Thread {
             try {
-                LoginSessionManager.judgeLoginStatus(this)
-                LoginSessionManager.refreshIfNeeded(this)
+                if (LoginSessionManager.judgeLoginStatus(this@LoginActivity) ==
+                    LoginSessionManager.LoginStatus.LOGGED_IN
+                ) {
+                    LoginSessionManager.refreshIfNeeded(this@LoginActivity)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "登录后初始化失败", e)
             }
