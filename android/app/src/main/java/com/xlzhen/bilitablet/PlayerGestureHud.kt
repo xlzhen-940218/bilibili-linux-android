@@ -122,6 +122,17 @@ class PlayerGestureHud(context: Context) : View(context) {
         showNow()
     }
 
+    /** 单次提示气泡（如评论区收起 / 展开），显示约 1 秒后自动淡出。 */
+    fun showToast(x: Float, y: Float, text: String) {
+        mode = Mode.MESSAGE
+        stopRotation()
+        message = text
+        anchorX = x
+        anchorY = y
+        showNow()
+        handler.postDelayed(autoHide, 1000)
+    }
+
     /** 淡出并隐藏。 */
     fun dismiss() {
         handler.removeCallbacks(autoHide)

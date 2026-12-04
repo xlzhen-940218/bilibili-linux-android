@@ -51,6 +51,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.regex.Pattern
 
 /**
  * 加载官方桌面客户端的 render 页面（Vue），而不是 www.bilibili.com 网页版。
@@ -69,6 +70,31 @@ open class BiliWebActivity : AppCompatActivity() {
 
         /** 从后台回到前台时，距上次检查超过这个时间才补查，避免频繁请求。 */
         private const val LOGIN_CHECK_MIN_INTERVAL_MS = 5 * 60 * 1000L
+
+        /**
+         * 空间投稿接口（x/space/arc/search）有风控：用旧路径 + 无指纹参数的请求会返回
+         * -799「请求过于频繁」。网页版走 /wbi/ 路径并携带 dm_img_* 指纹参数参与签名。
+         * 这里准备一组静态指纹模板（在登录设备上实测可通过），由代理改写请求时使用。
+         */
+        private const val SPACE_ARC_SEARCH_PATH = "/x/space/arc/search"
+        private const val DM_IMG_LIST =
+            "[{\"x\":123,\"y\":456,\"z\":0,\"timestamp\":10,\"k\":90,\"type\":0}]"
+        private const val DM_IMG_STR = "V2ViR0wgMS4wIChPcGVuR0wgRVMgMi4wIENocm9taXVtKQ=="
+        private const val DM_COVER_IMG_STR =
+            "QU5HTEUgKEFNRCwgQU1EIFJhZGVvbihUTSkgR3JhcGhpY3MgRGlyZWN0M0QxMSB2c181XzAgcHNfNV8wLCBEM0QxMSk="
+        private const val DM_IMG_INTER = "{\"ds\":[],\"wh\":[3840,2160,1],\"of\":[320,320,320]}"
+
+        /** wbi 签名的混淆表和缓存（wbi key 服务端按天轮换，缓存 3 小时）。 */
+        private val WBI_MIXIN_TABLE = intArrayOf(
+            46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+            33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61,
+            26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36,
+            20, 34, 44, 52
+        )
+        private const val WBI_KEY_TTL_MS = 3 * 60 * 60 * 1000L
+
+        @Volatile private var wbiMixinKey: String? = null
+        @Volatile private var wbiKeyFetchedAt = 0L
 
         private val activeActivities = mutableListOf<BiliWebActivity>()
 
@@ -583,7 +609,8 @@ open class BiliWebActivity : AppCompatActivity() {
             "proxy $uri cookie=${cookie?.take(48)}"
         )
         return try {
-            val conn = URL(uri.toString()).openConnection() as HttpURLConnection
+            val requestUrl = rewriteSpaceArcSearch(uri) ?: uri.toString()
+            val conn = URL(requestUrl).openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.instanceFollowRedirects = true
             conn.connectTimeout = 10_000
@@ -616,7 +643,17 @@ open class BiliWebActivity : AppCompatActivity() {
             if (isDynamic) {
                 android.util.Log.d("BiliTabletNet", "Dynamic GET $uri status=$code")
             }
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            var stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            // 本地有观看记录时抹掉 playurl 的服务端进度：播放器自己的「已为您定位至xx」
+            // 续播比本地续播晚几秒，且服务端记录（靠心跳上报，本客户端心跳未代理）
+            // 通常更旧，会表现为播了几秒又跳回去一次。
+            if (code in 200..299 && shouldSuppressServerResume(uri)) {
+                val body = stream.bufferedReader().readText()
+                val rewritten = SERVER_RESUME_SEEK_PATTERN
+                    .matcher(body)
+                    .replaceAll("\"last_play_time\":0")
+                stream = ByteArrayInputStream(rewritten.toByteArray(Charsets.UTF_8))
+            }
             val headers = corsHeaders(origin, requestedHeaders).toMutableMap()
             conn.contentType?.let { headers["Content-Type"] = it }
             WebResourceResponse(
@@ -638,6 +675,126 @@ open class BiliWebActivity : AppCompatActivity() {
                 ByteArrayInputStream("{}".toByteArray())
             )
         }
+    }
+
+    /** 匹配 `"last_play_time":<数字或字符串>`，数字/字符串都抹成 0。 */
+    private val SERVER_RESUME_SEEK_PATTERN: Pattern =
+        Pattern.compile("\"last_play_time\"\\s*:\\s*(?:-?\\d+|\"[^\"]*\")")
+
+    /**
+     * 空间投稿接口改写：旧路径 /x/space/arc/search 会被风控拒绝（-799 请求过于频繁），
+     * 网页版的做法是走 /x/space/wbi/arc/search 并把 dm_img_* 指纹参数一并参与 wbi 签名。
+     * 这里按同样的参数集重新签名后返回完整 URL；签名材料拿不到时返回 null 保持原请求。
+     */
+    private fun rewriteSpaceArcSearch(uri: Uri): String? {
+        if (uri.path?.endsWith(SPACE_ARC_SEARCH_PATH) != true) {
+            return null
+        }
+        val mixin = ensureWbiMixinKey() ?: return null
+        val params = linkedMapOf<String, String>()
+        for (name in uri.getQueryParameterNames()) {
+            if (name == "w_rid" || name == "wts" || name == "web_location") {
+                continue // 这些由这里重新生成
+            }
+            uri.getQueryParameter(name)?.takeIf { it.isNotEmpty() }?.let { params[name] = it }
+        }
+        if (params["mid"].isNullOrBlank()) {
+            return null
+        }
+        params.putIfAbsent("pn", "1")
+        params.putIfAbsent("ps", "20")
+        params.putIfAbsent("order", "pubdate")
+        params["platform"] = "web"
+        params["web_location"] = "333.1387"
+        params["dm_img_list"] = DM_IMG_LIST
+        params["dm_img_str"] = DM_IMG_STR
+        params["dm_cover_img_str"] = DM_COVER_IMG_STR
+        params["dm_img_inter"] = DM_IMG_INTER
+        params["wts"] = (System.currentTimeMillis() / 1000).toString()
+        val query = params.entries
+            .sortedBy { it.key }
+            .joinToString("&") { (name, value) ->
+                encodeURIComponentJs(name) + "=" + encodeURIComponentJs(value)
+            }
+        val wRid = md5Hex(query + mixin)
+        return "https://api.bilibili.com/x/space/wbi/arc/search?$query&w_rid=$wRid"
+    }
+
+    /** 取（并缓存）wbi 签名用的混淆 key，失败时退回旧缓存。 */
+    private fun ensureWbiMixinKey(): String? {
+        val cached = wbiMixinKey
+        val now = System.currentTimeMillis()
+        if (cached != null && now - wbiKeyFetchedAt < WBI_KEY_TTL_MS) {
+            return cached
+        }
+        return try {
+            val cookie = getMergedCookieForBili(Uri.parse("https://api.bilibili.com/"))
+            val conn = URL("https://api.bilibili.com/x/web-interface/nav").openConnection()
+                as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 10_000
+            conn.setRequestProperty("User-Agent", desktopUserAgent)
+            conn.setRequestProperty("Referer", "https://www.bilibili.com/")
+            cookie?.let { conn.setRequestProperty("Cookie", it) }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val wbi = JSONObject(body).optJSONObject("data")?.optJSONObject("wbi_img")
+                ?: return cached
+            val imgKey = wbi.optString("img_url").substringAfterLast('/').substringBefore('.')
+            val subKey = wbi.optString("sub_url").substringAfterLast('/').substringBefore('.')
+            val raw = imgKey + subKey
+            val mixin = WBI_MIXIN_TABLE.map { raw.getOrNull(it) }
+                .filterNotNull()
+                .joinToString("")
+                .take(32)
+            wbiMixinKey = mixin
+            wbiKeyFetchedAt = now
+            mixin
+        } catch (e: Exception) {
+            android.util.Log.e("BiliTabletNet", "fetch wbi key failed: ${e.message}")
+            cached
+        }
+    }
+
+    /** 与 JS encodeURIComponent 一致的编码（空格 = %20，!'()*~-._ 不转义），保证签名一致。 */
+    private fun encodeURIComponentJs(value: String): String {
+        val sb = StringBuilder()
+        for (b in value.toByteArray(Charsets.UTF_8)) {
+            val c = b.toInt() and 0xFF
+            if (c in 0x30..0x39 || c in 0x41..0x5A || c in 0x61..0x7A ||
+                c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code ||
+                c == '!'.code || c == '*'.code || c == '\''.code || c == '('.code || c == ')'.code
+            ) {
+                sb.append(c.toChar())
+            } else {
+                sb.append('%').append(String.format("%02X", c))
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun md5Hex(value: String): String =
+        java.security.MessageDigest.getInstance("MD5")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /**
+     * 是否需要抹掉该 playurl 请求的服务端续播进度：
+     * 只有本地存在这个视频（bvid/aid/ep）的观看记录时才抹，
+     * 本地没有记录（比如视频是在别的设备上看的）就保留播放器的云端续播。
+     */
+    private fun shouldSuppressServerResume(uri: Uri): Boolean {
+        val path = uri.path ?: return false
+        if (!path.contains("playurl")) {
+            return false
+        }
+        val videoId = uri.getQueryParameter("bvid")?.takeIf { it.isNotEmpty() }
+            ?: uri.getQueryParameter("aid")?.takeIf { it.isNotEmpty() }
+            ?: uri.getQueryParameter("avid")?.takeIf { it.isNotEmpty() }
+            ?: uri.getQueryParameter("ep_id")?.takeIf { it.isNotEmpty() }
+                ?.let { "ep:$it" }
+        return PlaybackProgressStore.hasAnyForVideo(this, videoId)
     }
 
     /**

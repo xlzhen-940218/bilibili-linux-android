@@ -50,7 +50,17 @@ WebView 加载 `https://bilipc.bilibili.com/index.html`，`shouldInterceptReques
 - 桌面相关：`system/isWin` **只在 `live.bilibili.com` 返回 true**（首页 render 的 Windows 分支会读取
   `system/getFontsInfo` 等桌面接口，全局返回 true 会让首页空白），`system/getFontsInfo → []`；
 - 交互：拦截直播卡片点击（`//live.bilibili.com/<房间号>`）转给 `AndroidBridge.openLiveRoom`；
-- 布局：按内容区宽度计算卡片列数，写入 `--bili-tablet-cols`（2~6 列，横屏四列、竖屏自动减列）。
+- 布局：按内容区宽度计算卡片列数，写入 `--bili-tablet-cols`（2~6 列，横屏四列、竖屏自动减列）；
+- 播放页右键菜单：长按画面倍速时 WebView 会派发 `contextmenu`，官方播放器监听后弹出
+  「复制视频地址/视频统计信息」菜单。bridge.js 在 document-start 阶段挂 window/document
+  两级捕获拦截，保证先于播放器核心注册的监听执行；
+- 播放页竖屏布局：官方竖屏进入 `screen_mini` + `hide-right`，视频铺满整屏、简介评论面板
+  整体 v-show 隐藏且无法用收起按钮翻回。竖屏媒体查询里用 CSS 强制显示面板容器和
+  简介/评论 tab 栏（tab 内容区的显隐跟随 tab 切换，不动），按 URL 参数在 html 上挂
+  `tbl-player-ugc` / `tbl-player-ogv` 区分 UGC（`ugc_right`）与 PGC（`ogv_right`）面板。
+- 空间投稿接口：`x/space/arc/search` 旧路径 + 无指纹参数会被风控拒绝（-799「请求过于
+  频繁」）。原生代理改写成网页版的 `/x/space/wbi/arc/search` 路径，补齐 `dm_img_*`
+  指纹参数并用 wbi key 重新签名（key 取自 nav 接口，缓存 3 小时，失败退回旧请求）。
 
 ### 播放页与直播间
 
@@ -71,7 +81,13 @@ WebView 加载 `https://bilipc.bilibili.com/index.html`，`shouldInterceptReques
   右半画面调 `AudioManager.STREAM_MUSIC`，全屏高度对应全量程；
 - 水平滑动：松手才跳转，秒数按位移换算（5~60 秒）；
 - 长按 400ms：把 `video.playbackRate` 置为 2.0，松手恢复长按前的倍速
-  （播放器监听 `ratechange`，会把倍速同步到自己的设置和菜单）。
+  （播放器监听 `ratechange`，会把倍速同步到自己的设置和菜单）；
+- 横屏评论区（简介/评论面板）右滑收起、面板收起后屏幕右侧 1/4 宽度内左滑展开；
+  热区里的左滑不再按快退处理，右滑仍是快进，和前进/后退手势不冲突。
+  面板显隐复用播放器自带的收起按钮（`.btn-toggle-panel`，桌面端 X 快捷键同一条路径）；
+- 触屏交互时画面单击不再切换播放/暂停，改为双击切换（截获干净点击后直接调
+  `video.play()/pause()`）；鼠标单击保持官方单击切换的行为；
+- 长按倍速不再弹出播放器菜单（见 bridge.js 一节）。
 
 提示层 `PlayerGestureHud` 是叠在 WebView 之上的全屏自定义 View（不接收触摸）：
 亮度画旋转的小太阳和外圈弧线，音量画扬声器和三段声波，
@@ -79,16 +95,30 @@ WebView 加载 `https://bilipc.bilibili.com/index.html`，`shouldInterceptReques
 
 ### 播放进度记忆
 
-`PlaybackProgressStore` 用 SharedPreferences 按 key 存播放位置，key = bvid/aid + 分P（`page`）。
+`PlaybackProgressStore` 用 SharedPreferences 按 key 存播放位置，
+key = bvid/aid（番剧为 `ep:<epid>` / `ss:<seasonId>`）+ 分P（`page`）。
 `PlayerActivity` 在每次页面加载完成的 `onPageLoaded()` 里注入脚本：
 
-- `loadedmetadata` 时读本地记录并 seek 续播；播放器启动会重载一次播放源，
-  所以续播有 12 秒重试窗口（期间不把 0 附近的进度写回，避免覆盖记录）；
+- `loadedmetadata` 时只读记录并**暂停**视频，等播放器源加载稳定（1.2 秒无新的
+  `emptied` / `loadedmetadata`）后再一次性 seek 到记录位置并恢复播放。
+  官方播放器启动会重载一次播放源，初始化中途 seek 会和它打架（seek → 源重载
+  冲掉位置 → 再 seek），表现为反复「播到记录位置又重来」；先暂停等稳定就没有
+  这个循环，也不会从片头播出一小段。之后仍有 12 秒重试窗口兜底迟到的源重载，
+  等待期间用户手动点播放则立即跳到记录位置；
+- render 加载视频信息后会 `history.replaceState` 改写页面 URL（补上 page 等参数），
+  key 在初始化阶段会漂移：读记录时对 P1 的「视频标识|」和「视频标识|1」互为兜底，
+  settle 落地时若 URL 已改写还会按新 key 重查一次；
 - 播放中每 5 秒（`timeupdate` 节流）、暂停、播完、`pagehide` 时写回进度；
   Activity `onPause` 再兜底 flush 一次；
 - 开头 5 秒内不落盘；离结尾不足 5 秒视为看完，清掉记录。
 
 `AndroidBridge` 暴露 `getPlaybackProgress` / `savePlaybackProgress` 两个方法给页面脚本。
+
+本地记录优先于服务端进度：播放器的「已为您定位至xx」续播读的是 playurl 接口里的
+`last_play_time`（服务端记录靠心跳上报，本客户端心跳 POST 未代理，通常更旧），
+会在本地续播几秒后再次 seek 跳回去。所以 `BiliWebActivity.proxyRequest` 在本地存在
+该视频记录时，把 playurl 响应里的 `last_play_time` 抹成 0，只保留本地续播；
+本地没有记录（视频是在别的设备上看的）时原样透传，保留播放器的云端续播。
 
 ### 系统画中画
 
@@ -141,6 +171,34 @@ adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>
 ```
 
 ## 更新记录
+
+### 1.0.6（2026-12-04）
+
+**新增**
+
+- 播放页竖屏布局：顶部 1/3 播放器 + 底部 2/3 简介/评论面板（此前竖屏只有中间一条画面，
+  面板整个隐藏）；简介 / 评论 tab 切换、评论加载均正常；
+- 触屏播放/暂停改为双击切换：画面区单击不再触发暂停/播放，双击切换（防止误触），
+  鼠标单击保持官方原行为；
+- 横屏评论区触摸手势：在评论区右滑收起，收起后屏幕右侧 1/4 宽度内左滑展开，
+  展开时提示气泡；热区内左滑不再触发快退，其余区域前进 / 后退手势不受影响。
+
+**修复**
+
+- UP 主空间页投稿列表为空（显示「今天真是寂寞如雪啊~」空占位）：
+  `x/space/arc/search` 被风控拒绝（-799），原生代理把请求改写成网页版的
+  `/x/space/wbi/arc/search` 路径、补齐 `dm_img_*` 风控指纹参数并重新 wbi 签名；
+- 长按画面 2.0 倍速时会同时弹出播放器的右键菜单（复制视频地址/视频统计信息等）：
+  bridge.js 在 document-start 阶段以捕获方式拦截播放器区域的 contextmenu 事件，
+  比播放器核心注册的监听更早生效；
+- 有观看记录的视频续播后播几秒又触发一次「已为您定位至xx」跳回旧位置：
+  服务端记录（playurl 的 `last_play_time`）在本地有记录时由原生代理抹成 0，
+  只保留更新鲜的本地续播；本地无记录时透传，云端续播不受影响；
+- 打开视频时反复「播到记录位置又重来一次」：本地续播 seek 和播放器启动期的
+  源重载互相触发（seek → 重载冲掉位置 → 再 seek → 再重载）。改为初始化期暂停、
+  源稳定后一次性 seek + 播放；同时修掉 render 改写 URL 导致 page 参数漂移、
+  续播记录时而读不到的问题（P1 的两种 key 互为兜底）；
+- 番剧（epid/seasonId）播放进度此前共用同一条记录，key 改为按剧集区分。
 
 ### 1.0.5（2026-12-01）
 

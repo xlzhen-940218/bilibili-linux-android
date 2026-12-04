@@ -25,6 +25,23 @@ object PlaybackProgressStore {
     }
 
     /**
+     * 是否存在该视频（bvid / aid / ep:epid）任意分P的本地记录。
+     * 供代理层判断是否抹掉 playurl 的服务端续播进度用。
+     */
+    fun hasAnyForVideo(context: Context, videoId: String?): Boolean {
+        if (videoId.isNullOrBlank()) {
+            return false
+        }
+        val prefix = "$videoId|"
+        for (key in prefs(context).all.keys) {
+            if (key.startsWith(prefix)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
      * 保存播放位置（秒）。
      *
      * 快结束（离结尾不足 5 秒）或刚开始（不足 1 秒）时直接清掉记录，

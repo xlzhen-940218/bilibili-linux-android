@@ -15,6 +15,27 @@
     }
     window.__biliTabletBridge = true;
 
+    // 播放页：屏蔽播放器区域的长按 / 右键菜单。
+    // 触屏上长按画面是原生 2.0 倍速手势，WebView 会把长按转成 contextmenu 事件，
+    // 官方播放器监听后弹出「复制视频地址/视频统计信息」菜单。播放器核心注册
+    // 监听的时机不可控，这里必须在文档启动阶段就挂 window/document 两级捕获，
+    // 才能保证比播放器核心的监听先执行。
+    if (location.pathname.indexOf('player.html') >= 0) {
+        var blockPlayerContextMenu = function (e) {
+            var t = e.target;
+            if (t && t.closest && t.closest('.app_video, .bpx-player-container')) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+            }
+        };
+        try {
+            window.addEventListener('contextmenu', blockPlayerContextMenu, true);
+        } catch (e) { /* ignore */ }
+        try {
+            document.addEventListener('contextmenu', blockPlayerContextMenu, true);
+        } catch (e) { /* ignore */ }
+    }
+
     // 记录用户是否真的点击过页面：window/close 在播放页初始化时也会被调用，
     // 不能无条件跳回首页，否则 player.html 一加载就被带回去。
     window.__biliUserInteracted = false;
@@ -362,6 +383,28 @@
             // 离开精选页后页面只是加了 deactive 类但并未隐藏，播放器会盖在其他页面上。
             // 精选页自身也常驻 deactive 类，所以只能在非精选路由时隐藏。
             'html:not(.tbl-route-selected) .app_selected--deactive { display: none !important; }',
+            // 播放页竖屏：官方会进入 screen_mini + hide-right（视频铺满整屏、
+            // 简介评论面板整个隐藏，画面只在中间一条）。改成顶部 1/3 播放器 +
+            // 底部 2/3 面板，面板复用横屏右侧那套（简介 / 评论 tab）。
+            // .screen_mini.show-right 会用 !important 把播放器行宽算掉 380px，
+            // 所以这里统一用更高优先级的选择器。
+            'html body .app_player .app_player--wrap .app_player--player { width: 100% !important; height: 33.33vh !important; flex: 0 0 auto !important; }',
+            'html body .app_player .app_video { width: 100% !important; height: 100% !important; }',
+            'html body .app_player .app_player--player-right { display: none !important; }',
+            'html body .app_player .app_player--right { top: 33.33vh !important; bottom: 0 !important;' +
+                'height: auto !important; width: 100% !important; }',
+            'html body .app_player .app_player--right-body { display: block !important; left: 0 !important;' +
+                'right: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; }',
+            // 面板内容被 v-show 藏着（竖屏下官方 mini 状态强制隐藏，点按钮也翻不回）。
+            // 只强制「面板级」元素：面板容器和简介/评论 tab 栏。简介区（ugc_right--area）
+            // 和评论区的显隐跟随 tab 切换，不能动，否则两个 tab 会叠在一起。
+            'html body .app_player--right .ugc_right, html body .app_player--right .ugc_right_default_panel,' +
+                'html body .app_player--right .ugc-tabs { display: block !important; width: 100% !important; }',
+            'html body .app_player--right .ogv_right, html body .app_player--right .ogv-tabs,' +
+                'html body .app_player--right .ogv_right--body { display: none !important; }',
+            'html.tbl-player-ogv body .app_player--right .ugc_right { display: none !important; }',
+            'html.tbl-player-ogv body .app_player--right .ogv_right, html.tbl-player-ogv body .app_player--right .ogv-tabs,' +
+                'html.tbl-player-ogv body .app_player--right .ogv_right--body { display: block !important; width: 100% !important; }',
             '}'
         ].join('\n');
 
@@ -703,6 +746,100 @@
         } catch (e) {
             /* localStorage 不可用时忽略 */
         }
+    })();
+
+    // 播放页触摸双击播放/暂停：
+    // 官方播放器把单击（合成 click）当作播放/暂停开关，触屏上单击误触很常见。
+    // 触屏交互时，这里把「干净点击」（单指、无位移、短按）在捕获阶段截下并阻止
+    // 合成 mouse 事件，播放器收不到单击；两次点击间隔 300ms 内判定为双击，直接
+    // 调 video.play()/pause()。鼠标路径完全不介入，桌面单击行为保持官方原样。
+    // 长按倍速（原生手势按住 >400ms）不算干净点击，不受影响。
+    (function playerTouchDoubleTap() {
+        if (location.pathname.indexOf('player.html') < 0) {
+            return;
+        }
+        var SLOP = 12;    // 点击允许的最大位移（CSS px）
+        var MAX_MS = 250; // 单次点击最长时长
+        var DBL_MS = 300; // 双击最大间隔
+        var lastTapAt = 0;
+        var startX = 0;
+        var startY = 0;
+        var startT = 0;
+        var tracking = false;
+
+        function inVideoArea(target) {
+            if (!target || !target.closest) {
+                return false;
+            }
+            // 控制栏、弹幕输入、菜单面板等交互区不参与
+            if (target.closest(
+                '.bpx-player-control-wrap,.bpx-player-ctrl-area,.bpx-player-dm-wrap,' +
+                '.bpx-player-sending-bar,.bpx-player-context-area,input,textarea,button,[contenteditable]'
+            )) {
+                return false;
+            }
+            return !!target.closest('.bpx-player-video-perch,.bpx-player-video-area,.bpx-player-container');
+        }
+
+        function togglePlay() {
+            var v = document.querySelector('video');
+            if (!v) {
+                return;
+            }
+            if (v.paused) {
+                var p = v.play();
+                if (p && p.catch) {
+                    p.catch(function () {});
+                }
+            } else {
+                v.pause();
+            }
+        }
+
+        document.addEventListener('touchstart', function (e) {
+            if (e.touches.length !== 1) {
+                tracking = false;
+                return;
+            }
+            tracking = inVideoArea(e.target);
+            if (!tracking) {
+                return;
+            }
+            startX = e.touches[0].clientX;
+            startY = e.touches[0].clientY;
+            startT = Date.now();
+        }, {capture: true, passive: true});
+
+        document.addEventListener('touchend', function (e) {
+            if (!tracking) {
+                return;
+            }
+            tracking = false;
+            var touch = e.changedTouches && e.changedTouches[0];
+            if (!touch) {
+                return;
+            }
+            var dt = Date.now() - startT;
+            if (dt > MAX_MS ||
+                Math.abs(touch.clientX - startX) > SLOP ||
+                Math.abs(touch.clientY - startY) > SLOP) {
+                return; // 长按 / 拖动交给原生手势和页面自己处理
+            }
+            // 干净点击：截下，播放器不再收到（它会把单击当播放开关）
+            e.preventDefault();
+            e.stopPropagation();
+            var now = Date.now();
+            if (now - lastTapAt <= DBL_MS) {
+                lastTapAt = 0;
+                togglePlay();
+            } else {
+                lastTapAt = now;
+            }
+        }, {capture: true});
+
+        document.addEventListener('touchcancel', function () {
+            tracking = false;
+        }, true);
     })();
 
     var INIT = {
@@ -1492,6 +1629,30 @@
     window.dataSync = function () {};
 
     /**
+     * 竖屏播放页：官方进入 screen_mini 时会把简介/评论面板整体隐藏
+     * （hide-right 类 + ugc_right/ogv_right 的 v-show，且竖屏下点收起按钮也
+     * 翻不回来）。竖屏布局需要面板常驻在播放器下方，这里用 CSS 把面板内容
+     * 强制显示出来；UGC / PGC 用的面板不同，按 URL 参数在 html 上挂
+     * tbl-player-ogv / tbl-player-ugc 类来区分，页内切换视频时同步刷新。
+     */
+    function initPlayerPortraitKind() {
+        if (location.pathname.indexOf('player.html') < 0) {
+            return;
+        }
+        function syncKind() {
+            var q = location.search;
+            var ogv = /[?&](epid|ep_id|seasonId|season_id)=/.test(q) ||
+                /[?&]type=pgc/.test(q);
+            var root = document.documentElement;
+            root.classList.toggle('tbl-player-ogv', ogv);
+            root.classList.toggle('tbl-player-ugc', !ogv);
+        }
+        syncKind();
+        // 页内切换视频走 pushState 改 search 参数，轮询兜底刷新。
+        setInterval(syncKind, 1000);
+    }
+
+    /**
      * 播放页通知：标题、UP 主/简介、封面，以及播放/暂停按钮。
      * 通知按钮通过 PlaybackActionReceiver -> PlaybackController 控制 WebView 里的 <video>。
      */
@@ -1580,5 +1741,6 @@
 
     // 首次启动先拉一次用户信息；登录成功回到主页面后会重新执行。
     setTimeout(refreshUser, 200);
+    initPlayerPortraitKind();
     initPlayback();
 })();
