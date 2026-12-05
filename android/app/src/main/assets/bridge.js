@@ -748,11 +748,13 @@
         }
     })();
 
-    // 播放页触摸双击播放/暂停：
+    // 播放页触摸单击/双击：
     // 官方播放器把单击（合成 click）当作播放/暂停开关，触屏上单击误触很常见。
     // 触屏交互时，这里把「干净点击」（单指、无位移、短按）在捕获阶段截下并阻止
-    // 合成 mouse 事件，播放器收不到单击；两次点击间隔 300ms 内判定为双击，直接
-    // 调 video.play()/pause()。鼠标路径完全不介入，桌面单击行为保持官方原样。
+    // 合成 mouse 事件，播放器收不到单击；两次点击间隔 300ms 内判定为双击，
+    // 调 video.play()/pause()；单击则显示 / 隐藏底部播放控制条
+    // （容器的 data-ctrl-hidden 属性，显隐带 0.25s 过渡）。
+    // 鼠标路径完全不介入，桌面单击行为保持官方原样。
     // 长按倍速（原生手势按住 >400ms）不算干净点击，不受影响。
     (function playerTouchDoubleTap() {
         if (location.pathname.indexOf('player.html') < 0) {
@@ -761,11 +763,13 @@
         var SLOP = 12;    // 点击允许的最大位移（CSS px）
         var MAX_MS = 250; // 单次点击最长时长
         var DBL_MS = 300; // 双击最大间隔
+        var CTRL_AUTO_HIDE_MS = 3500; // 控制条显示后自动收起的等待
         var lastTapAt = 0;
         var startX = 0;
         var startY = 0;
         var startT = 0;
         var tracking = false;
+        var ctrlHideTimer = null;
 
         function inVideoArea(target) {
             if (!target || !target.closest) {
@@ -794,6 +798,43 @@
             } else {
                 v.pause();
             }
+        }
+
+        // 播放器空闲自动收起依赖鼠标事件，触屏环境不会触发，
+        // 显示控制条后由这里在播放中定时收起（暂停时保持可见）。
+        function armCtrlAutoHide() {
+            if (ctrlHideTimer) {
+                clearTimeout(ctrlHideTimer);
+            }
+            ctrlHideTimer = setTimeout(function () {
+                ctrlHideTimer = null;
+                var v = document.querySelector('video');
+                if (v && !v.paused) {
+                    setControlsVisible(false);
+                }
+            }, CTRL_AUTO_HIDE_MS);
+        }
+
+        function setControlsVisible(visible) {
+            var c = document.querySelector('.bpx-player-container');
+            if (!c) {
+                return;
+            }
+            if (visible) {
+                c.setAttribute('data-ctrl-hidden', 'false');
+                armCtrlAutoHide();
+            } else {
+                if (ctrlHideTimer) {
+                    clearTimeout(ctrlHideTimer);
+                    ctrlHideTimer = null;
+                }
+                c.setAttribute('data-ctrl-hidden', 'true');
+            }
+        }
+
+        function controlsHidden() {
+            var c = document.querySelector('.bpx-player-container');
+            return !c || c.getAttribute('data-ctrl-hidden') !== 'false';
         }
 
         document.addEventListener('touchstart', function (e) {
@@ -832,8 +873,11 @@
             if (now - lastTapAt <= DBL_MS) {
                 lastTapAt = 0;
                 togglePlay();
+                setControlsVisible(true); // 播放/暂停后让控制条可见
             } else {
                 lastTapAt = now;
+                // 单击：显示 / 隐藏播放控制条
+                setControlsVisible(controlsHidden());
             }
         }, {capture: true});
 
