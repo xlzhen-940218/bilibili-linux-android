@@ -749,27 +749,66 @@
     })();
 
     // 播放页触摸单击/双击：
-    // 官方播放器把单击（合成 click）当作播放/暂停开关，触屏上单击误触很常见。
-    // 触屏交互时，这里把「干净点击」（单指、无位移、短按）在捕获阶段截下并阻止
-    // 合成 mouse 事件，播放器收不到单击；两次点击间隔 300ms 内判定为双击，
-    // 调 video.play()/pause()；单击则显示 / 隐藏底部播放控制条
-    // （容器的 data-ctrl-hidden 属性，显隐带 0.25s 过渡）。
+    // 官方播放器的控制条显隐由视频区的 mousemove / mouseleave 驱动（桌面鼠标
+    // 路径），而触摸合成的 click 会切换播放；竖屏（screen_mini）下 render 还用
+    // opacity:1!important 把控制条钉成常驻。触屏交互时这里截下画面内的
+    // 「干净点击」（单指、无位移、短按）：
+    //   - preventDefault 掐掉合成 mouse 事件，避免合成 click 切换播放；
+    //   - 单击：横屏向视频区派发 mousemove / mouseleave 走播放器自己的显隐
+    //     逻辑（含自动收起）；竖屏切换 html 上的 tbl-ctrl-hidden 类，配合
+    //     覆盖 CSS 显隐（3.5 秒无操作自动收起，暂停时保持可见）；
+    //   - 双击：调 video.play()/pause() 切换播放，控制条保持可见。
     // 鼠标路径完全不介入，桌面单击行为保持官方原样。
-    // 长按倍速（原生手势按住 >400ms）不算干净点击，不受影响。
-    (function playerTouchDoubleTap() {
+    // 长按倍速（原生手势按住 >400ms）和拖动（亮度/音量）不是干净点击，不受影响。
+    (function playerTouchTap() {
         if (location.pathname.indexOf('player.html') < 0) {
             return;
         }
         var SLOP = 12;    // 点击允许的最大位移（CSS px）
         var MAX_MS = 250; // 单次点击最长时长
-        var DBL_MS = 300; // 双击最大间隔
-        var CTRL_AUTO_HIDE_MS = 3500; // 控制条显示后自动收起的等待
+        var DBL_MS = 400; // 双击最大间隔
+        var PORTRAIT_AUTO_HIDE_MS = 3500; // 竖屏控制条显示后自动收起的等待
         var lastTapAt = 0;
         var startX = 0;
         var startY = 0;
         var startT = 0;
         var tracking = false;
-        var ctrlHideTimer = null;
+        var portraitHideTimer = null;
+
+        // 触摸命中区扩展：控制条按钮太扁（22px 高），用 ::after 上下扩到整行；
+        // 竖屏下 render 用 !important 把控制条钉成常驻，这里用同样级别的规则
+        // 按 html.tbl-ctrl-hidden 类显隐（顺带掐掉命中，避免误触隐形按钮）
+        try {
+            var style = document.createElement('style');
+            style.textContent = [
+                '.bpx-player-control-bottom .bpx-player-ctrl-btn::after{',
+                'content:"";position:absolute;left:-4px;right:-4px;top:-16px;bottom:-16px;}'
+            ].join('');
+            (document.head || document.documentElement).appendChild(style);
+        } catch (e) { /* ignore */ }
+
+        function addPortraitHideCss() {
+            var el = document.getElementById('bili-tablet-ctrl-hide-style');
+            if (el) {
+                return;
+            }
+            var css = document.createElement('style');
+            css.id = 'bili-tablet-ctrl-hide-style';
+            css.textContent = [
+                '@media (orientation: portrait) {',
+                'html.tbl-ctrl-hidden .screen_mini.app_player--active .bpx-player-control-top,',
+                'html.tbl-ctrl-hidden .screen_mini.app_player--active .bpx-player-control-bottom,',
+                'html.tbl-ctrl-hidden .screen_mini.app_player--active .bpx-player-control-mask,',
+                'html.tbl-ctrl-hidden .screen_mini.app_player--active .bpx-player-progress-area{',
+                'opacity:0!important;pointer-events:none!important;}',
+                '}'
+            ].join('\n');
+            (document.head || document.documentElement).appendChild(css);
+        }
+
+        function videoArea() {
+            return document.querySelector('.bpx-player-video-area');
+        }
 
         function inVideoArea(target) {
             if (!target || !target.closest) {
@@ -782,7 +821,82 @@
             )) {
                 return false;
             }
-            return !!target.closest('.bpx-player-video-perch,.bpx-player-video-area,.bpx-player-container');
+            // .app_video 是 render 层的视频包装；暂停图标所在的
+            // .app_video--panel-wrap 是常驻透明点击层（桌面端点视频切播放的
+            // 实现载体），必须一并截下，否则单击会穿透成播放/暂停切换
+            return !!target.closest(
+                '.bpx-player-video-perch,.bpx-player-video-area,.bpx-player-container,.app_video'
+            );
+        }
+
+        function isPortrait() {
+            return window.matchMedia('(orientation: portrait)').matches;
+        }
+
+        function controlsShown() {
+            if (isPortrait()) {
+                return !document.documentElement.classList.contains('tbl-ctrl-hidden');
+            }
+            // 横屏：控制条透明度由播放器的 hover 状态驱动
+            var b = document.querySelector('.bpx-player-control-bottom');
+            if (!b) {
+                return false;
+            }
+            return parseFloat(getComputedStyle(b).opacity) > 0.5;
+        }
+
+        /** 向视频区派发 mouse 事件，走播放器自己的控制条显隐逻辑（横屏） */
+        function fireMouse(type) {
+            var area = videoArea();
+            if (!area) {
+                return;
+            }
+            var r = area.getBoundingClientRect();
+            area.dispatchEvent(new MouseEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                clientX: Math.round(r.left + r.width / 2),
+                clientY: Math.round(r.top + r.height / 2)
+            }));
+        }
+
+        function setPortraitHidden(hidden) {
+            document.documentElement.classList.toggle('tbl-ctrl-hidden', hidden);
+            if (portraitHideTimer) {
+                clearTimeout(portraitHideTimer);
+                portraitHideTimer = null;
+            }
+            if (!hidden) {
+                // 显示后定时收起；暂停时保持可见
+                portraitHideTimer = setTimeout(function () {
+                    portraitHideTimer = null;
+                    var v = document.querySelector('video');
+                    if (v && !v.paused) {
+                        setPortraitHidden(true);
+                    }
+                }, PORTRAIT_AUTO_HIDE_MS);
+            }
+        }
+
+        function toggleControls() {
+            if (isPortrait()) {
+                setPortraitHidden(!document.documentElement.classList.contains('tbl-ctrl-hidden'));
+            } else if (controlsShown()) {
+                fireMouse('mouseleave');
+                fireMouse('mouseout');
+            } else {
+                fireMouse('mousemove');
+                fireMouse('mouseover');
+            }
+        }
+
+        function showControls() {
+            if (isPortrait()) {
+                setPortraitHidden(false);
+            } else {
+                fireMouse('mousemove');
+                fireMouse('mouseover');
+            }
         }
 
         function togglePlay() {
@@ -800,45 +914,56 @@
             }
         }
 
-        // 播放器空闲自动收起依赖鼠标事件，触屏环境不会触发，
-        // 显示控制条后由这里在播放中定时收起（暂停时保持可见）。
-        function armCtrlAutoHide() {
-            if (ctrlHideTimer) {
-                clearTimeout(ctrlHideTimer);
+        // 注册在 window 捕获阶段：比播放器挂在 document / 元素上的监听更早
+        // 触发，stopPropagation 才能真正拦住它自己的触摸处理。
+        // 播放器的播放切换同时挂了 pointer / touch / click 多套监听
+        // （pointerdown 在 touchstart 之前派发），三类都要拦。
+        // 鼠标（pointerType != touch 且最近无触摸）不拦，保持桌面原行为。
+        var lastTouchEndAt = 0;
+        function inVideoAreaTouch(e) {
+            if (e.pointerType !== undefined) {
+                return e.pointerType === 'touch' && inVideoArea(e.target);
             }
-            ctrlHideTimer = setTimeout(function () {
-                ctrlHideTimer = null;
-                var v = document.querySelector('video');
-                if (v && !v.paused) {
-                    setControlsVisible(false);
-                }
-            }, CTRL_AUTO_HIDE_MS);
+            if (e.type === 'click') {
+                return Date.now() - lastTouchEndAt < 500 && inVideoArea(e.target);
+            }
+            return true; // touch 事件本身
         }
-
-        function setControlsVisible(visible) {
-            var c = document.querySelector('.bpx-player-container');
-            if (!c) {
+        function stopVideoAreaEvent(e) {
+            if (!inVideoAreaTouch(e)) {
                 return;
             }
-            if (visible) {
-                c.setAttribute('data-ctrl-hidden', 'false');
-                armCtrlAutoHide();
-            } else {
-                if (ctrlHideTimer) {
-                    clearTimeout(ctrlHideTimer);
-                    ctrlHideTimer = null;
-                }
-                c.setAttribute('data-ctrl-hidden', 'true');
+            if (e.touches !== undefined && e.touches.length !== 1) {
+                return;
+            }
+            e.stopPropagation();
+            if (e.type !== 'touchstart') {
+                e.preventDefault();
             }
         }
+        ['pointerdown', 'pointerup', 'click'].forEach(function (name) {
+            window.addEventListener(name, stopVideoAreaEvent, {capture: true});
+        });
 
-        function controlsHidden() {
-            var c = document.querySelector('.bpx-player-container');
-            return !c || c.getAttribute('data-ctrl-hidden') !== 'false';
+        // 控制条 / 弹幕发送栏区域：掐断手势系统的触摸（它会把控制条连二级
+        // 菜单一起收掉），但不 preventDefault——合成 mouse 事件照常派发，
+        // 按钮的 click（isTrusted）照常触发，菜单功能不受影响
+        function inControlBar(target) {
+            if (!target || !target.closest) {
+                return false;
+            }
+            return !!target.closest(
+                '.bpx-player-control-bottom,.bpx-player-sending-bar'
+            );
         }
 
-        document.addEventListener('touchstart', function (e) {
+        window.addEventListener('touchstart', function (e) {
             if (e.touches.length !== 1) {
+                tracking = false;
+                return;
+            }
+            if (inControlBar(e.target)) {
+                e.stopPropagation();
                 tracking = false;
                 return;
             }
@@ -846,12 +971,23 @@
             if (!tracking) {
                 return;
             }
+            // 掐断事件传播：播放器核心直接监听视频区的 touch 并切换播放；
+            // preventDefault 掐掉合成 mouse 序列（合成 click 也会切播放）。
+            // 视频区不需要鼠标合成，也无滚动需求。
+            e.stopPropagation();
+            e.preventDefault();
             startX = e.touches[0].clientX;
             startY = e.touches[0].clientY;
             startT = Date.now();
-        }, {capture: true, passive: true});
+        }, {capture: true});
 
-        document.addEventListener('touchend', function (e) {
+        window.addEventListener('touchend', function (e) {
+            var endTarget = e.target;
+            if (endTarget && endTarget.closest && inControlBar(endTarget)) {
+                e.stopPropagation();
+                tracking = false;
+                return;
+            }
             if (!tracking) {
                 return;
             }
@@ -864,27 +1000,31 @@
             if (dt > MAX_MS ||
                 Math.abs(touch.clientX - startX) > SLOP ||
                 Math.abs(touch.clientY - startY) > SLOP) {
-                return; // 长按 / 拖动交给原生手势和页面自己处理
+                return; // 长按倍速 / 亮度音量拖动：原生处理，只放行
             }
-            // 干净点击：截下，播放器不再收到（它会把单击当播放开关）
-            e.preventDefault();
-            e.stopPropagation();
             var now = Date.now();
+            lastTouchEndAt = now;
             if (now - lastTapAt <= DBL_MS) {
                 lastTapAt = 0;
                 togglePlay();
-                setControlsVisible(true); // 播放/暂停后让控制条可见
+                // 播放/暂停后让控制条可见（已可见则不动）
+                if (!controlsShown()) {
+                    showControls();
+                }
             } else {
                 lastTapAt = now;
-                // 单击：显示 / 隐藏播放控制条
-                setControlsVisible(controlsHidden());
+                // 单击：切换控制条显隐
+                toggleControls();
             }
         }, {capture: true});
 
-        document.addEventListener('touchcancel', function () {
+        window.addEventListener('touchcancel', function () {
             tracking = false;
         }, true);
+
+        addPortraitHideCss();
     })();
+
 
     var INIT = {
         IS_MAC: false,
